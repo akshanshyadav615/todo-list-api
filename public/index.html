@@ -32,6 +32,15 @@
   .medium small { border-left: 4px solid #d99a1b; padding-left: .4rem; }
   .low small { border-left: 4px solid #2f8f5e; padding-left: .4rem; }
   .overdue small { color: #c0392b; font-weight: bold; }
+    button { border: 0; border-radius: 999px; padding: .5rem 1.1rem; font-weight: bold; cursor: pointer;
+    color: #fff; background: linear-gradient(135deg, #2f6f5e, #3f9a80);
+    box-shadow: 0 3px 8px #0003; transition: transform .15s, box-shadow .15s; }
+  button:hover { transform: translateY(-2px); box-shadow: 0 6px 14px #0004; }
+  button:active { transform: translateY(0); }
+  nav button { background: transparent; color: CanvasText; border: 2px solid #3f9a80; box-shadow: none; }
+  nav [aria-pressed=true] { background: #2f6f5e; }
+  li:not(:has(input[type=text])) button:last-child { background: linear-gradient(135deg, #a93226, #d9534f); }
+  input[type=text], input[type=date], input[type=search], select { border: 1px solid #8888; border-radius: 10px; }
 </style>
 </head>
 <body>
