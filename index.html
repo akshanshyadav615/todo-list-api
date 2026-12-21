@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>To-Do List</title>
+<style>
+  :root { color-scheme: light dark; font-family: "Trebuchet MS", sans-serif; }
+  body { max-width: 34rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { border-bottom: 4px double #2f6f5e; padding-bottom: .4rem; }
+  form, nav, li { display: flex; gap: .5rem; align-items: center; }
+  input[type=text] { flex: 1; min-width: 0; }
+  input, button { font: inherit; padding: .4rem .7rem; }
+  nav { margin: 1rem 0; }
+  nav [aria-pressed=true] { background: #2f6f5e; color: #fff; }
+  ul { list-style: none; padding: 0; }
+  li { border-bottom: 1px solid #8886; padding: .6rem 0; }
+  li span { flex: 1; overflow-wrap: anywhere; }
+  .done span { text-decoration: line-through; opacity: .6; }
+  #msg { color: #c0392b; }
+  html { min-height: 100%; background: linear-gradient(160deg, #1f4e5f, #3f8f7a 55%, #b9dfc3); }
+  body { background: Canvas; color: CanvasText; padding: 1.5rem; border-radius: 16px; box-shadow: 0 18px 45px #0005; margin: 2rem 1rem; }
+  @media (min-width: 40rem) { body { margin: 3rem auto; } }
+  h1 { margin-top: 0; }
+  form, li { flex-wrap: wrap; }
+  #title, #search { flex: 1 1 12rem; }
+  #search { box-sizing: border-box; width: 100%; font: inherit; padding: .4rem .7rem; }
+  select { font: inherit; padding: .4rem; }
+  li span { min-width: 9rem; }
+  small { display: block; }
+  .high small { border-left: 4px solid #c0392b; padding-left: .4rem; }
+  .medium small { border-left: 4px solid #d99a1b; padding-left: .4rem; }
+  .low small { border-left: 4px solid #2f8f5e; padding-left: .4rem; }
+  .overdue small { color: #c0392b; font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>To-Do List</h1>
+<form id="add"><input type="text" id="title" placeholder="New task" aria-label="New task" maxlength="200"><select id="priority" aria-label="Priority"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select><input type="date" id="due" aria-label="Due date"><button>Add task</button></form>
+<p id="counts"></p>
+<input type="search" id="search" placeholder="Search tasks" aria-label="Search tasks">
+<nav><button data-f="">All</button><button data-f="pending">Pending</button><button data-f="done">Done</button></nav>
+<p id="msg" role="alert"></p>
+<ul id="list"></ul>
+<script>
+const $ = (s) => document.querySelector(s);
+let filter = '';
+
+async function api(url, method = 'GET', body) {
+  const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+  const data = await res.json();
+  $('#msg').textContent = res.ok ? '' : data.error;
+  return res.ok ? data : null;
+}
+
+function button(label, onclick) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.onclick = onclick;
+  return b;
+}
+
+let editing = null;
+const today = () => new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD
+
+function field(tag, value, label, type) {
+  const el = document.createElement(tag);
+  if (type) el.type = type;
+  if (tag === 'select') ['low', 'medium', 'high'].forEach((p) => el.add(new Option(p, p)));
+  el.value = value;
+  el.setAttribute('aria-label', label);
+  return el;
+}
+
+async function change(t, method, body) {
+  if (await api('/tasks/' + t.id, method, body)) { editing = null; load(); }
+}
+
+function row(t) {
+  const li = document.createElement('li');
+  if (editing === t.id) {
+    const title = field('input', t.title, 'Title', 'text');
+    const priority = field('select', t.priority, 'Priority');
+    const due = field('input', t.dueDate || '', 'Due date', 'date');
+    const save = () => change(t, 'PATCH', { title: title.value, priority: priority.value, dueDate: due.value || null });
+    title.onkeydown = (e) => { if (e.key === 'Enter') save(); };
+    li.append(title, priority, due, button('Save', save), button('Cancel', () => { editing = null; load(); }));
+    return li;
+  }
+  const overdue = t.status === 'pending' && t.dueDate && t.dueDate < today();
+  li.className = [t.status, t.priority, overdue ? 'overdue' : ''].join(' ');
+  const box = field('input', '', 'Done: ' + t.title, 'checkbox');
+  box.checked = t.status === 'done';
+  box.onchange = () => change(t, 'PATCH', { status: box.checked ? 'done' : 'pending' });
+  const text = document.createElement('span');
+  text.textContent = t.title;
+  const info = document.createElement('small');
+  info.textContent = t.priority + ' priority' + (t.dueDate ? ', due ' + t.dueDate : '') + (overdue ? ' (overdue)' : '');
+  text.append(info);
+  li.append(box, text,
+    button('Edit', () => { editing = t.id; load(); }),
+    button('Delete', () => change(t, 'DELETE')));
+  return li;
+}
+
+async function load() {
+  const all = await api('/tasks');
+  if (!all) return;
+  const word = $('#search').value.trim().toLowerCase();
+  const done = all.filter((t) => t.status === 'done').length;
+  $('#counts').textContent = `Total ${all.length}, pending ${all.length - done}, done ${done}`;
+  document.querySelectorAll('nav button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.f === filter));
+  const shown = all.filter((t) => (!filter || t.status === filter) && t.title.toLowerCase().includes(word));
+  $('#list').replaceChildren(...shown.map(row));
+}
+
+$('#add').onsubmit = async (e) => {
+  e.preventDefault();
+  if (await api('/tasks', 'POST', { title: $('#title').value, priority: $('#priority').value, dueDate: $('#due').value || null })) { $('#title').value = ''; $('#due').value = ''; load(); }
+};
+document.querySelectorAll('nav button').forEach((b) => (b.onclick = () => { filter = b.dataset.f; load(); }));
+$('#search').oninput = load;
+load();
+</script>
+</body>
+</html>
