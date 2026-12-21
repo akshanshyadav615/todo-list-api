@@ -32,33 +32,39 @@
   .medium small { border-left: 4px solid #d99a1b; padding-left: .4rem; }
   .low small { border-left: 4px solid #2f8f5e; padding-left: .4rem; }
   .overdue small { color: #c0392b; font-weight: bold; }
-    button { border: 0; border-radius: 999px; padding: .5rem 1.1rem; font-weight: bold; cursor: pointer;
-    color: #fff; background: linear-gradient(135deg, #2f6f5e, #3f9a80);
-    box-shadow: 0 3px 8px #0003; transition: transform .15s, box-shadow .15s; }
-  button:hover { transform: translateY(-2px); box-shadow: 0 6px 14px #0004; }
-  button:active { transform: translateY(0); }
-  nav button { background: transparent; color: CanvasText; border: 2px solid #3f9a80; box-shadow: none; }
-  nav [aria-pressed=true] { background: #2f6f5e; }
-  li:not(:has(input[type=text])) button:last-child { background: linear-gradient(135deg, #a93226, #d9534f); }
-  input[type=text], input[type=date], input[type=search], select { border: 1px solid #8888; border-radius: 10px; }
+  [hidden] { display: none !important; }
+  button { border: 0; border-radius: 999px; font-weight: bold; cursor: pointer; color: #fff; background: #2f6f5e; box-shadow: 0 3px 8px #0003; }
+  button:hover { transform: translateY(-2px); filter: brightness(1.15); }
+  nav button { background: transparent; color: CanvasText; border: 2px solid #3f9a80; }
+  li button:last-child { background: #b03a2e; }
+  input, select { border: 1px solid #8888; border-radius: 10px; }
+  #auth { flex-direction: column; align-items: stretch; }
+  progress { width: 100%; accent-color: #2f8f5e; }
+  .top { display: flex; justify-content: space-between; margin-bottom: 1rem; }
 </style>
 </head>
 <body>
+<div class="top"><button id="theme">Dark / Light</button><button id="logout" hidden>Log out</button></div>
 <h1>To-Do List</h1>
-<form id="add"><input type="text" id="title" placeholder="New task" aria-label="New task" maxlength="200"><select id="priority" aria-label="Priority"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select><input type="date" id="due" aria-label="Due date"><button>Add task</button></form>
-<p id="counts"></p>
+<form id="auth"><input type="text" id="user" placeholder="Username" aria-label="Username" autocomplete="username"><input type="password" id="pass" placeholder="Password (6+ characters)" aria-label="Password"><button value="login">Log in</button><button value="register">Create account</button></form>
+<div id="app" hidden>
+<form id="add"><input type="text" id="title" placeholder="New task" aria-label="New task" maxlength="200"><select id="priority" aria-label="Priority"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select><select id="category" aria-label="Category"><option>study</option><option>personal</option><option>work</option></select><input type="date" id="due" aria-label="Due date"><button>Add task</button></form>
+<p id="counts"></p><progress id="bar" max="1" value="0" aria-label="Progress"></progress>
 <input type="search" id="search" placeholder="Search tasks" aria-label="Search tasks">
 <nav><button data-f="">All</button><button data-f="pending">Pending</button><button data-f="done">Done</button></nav>
-<p id="msg" role="alert"></p>
+<select id="cat" aria-label="Filter by category"><option value="">All categories</option><option>study</option><option>personal</option><option>work</option></select> <button id="clear">Clear completed</button>
 <ul id="list"></ul>
+</div>
+<p id="msg" role="alert"></p>
 <script>
 const $ = (s) => document.querySelector(s);
 let filter = '';
 
 async function api(url, method = 'GET', body) {
-  const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+  const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + localStorage.getItem('token') }, body: body && JSON.stringify(body) });
   const data = await res.json();
   $('#msg').textContent = res.ok ? '' : data.error;
+  if (res.status === 401 && url.startsWith('/tasks')) showLogin(true);
   return res.ok ? data : null;
 }
 
@@ -75,7 +81,7 @@ const today = () => new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD
 function field(tag, value, label, type) {
   const el = document.createElement(tag);
   if (type) el.type = type;
-  if (tag === 'select') ['low', 'medium', 'high'].forEach((p) => el.add(new Option(p, p)));
+  
   el.value = value;
   el.setAttribute('aria-label', label);
   return el;
@@ -89,11 +95,18 @@ function row(t) {
   const li = document.createElement('li');
   if (editing === t.id) {
     const title = field('input', t.title, 'Title', 'text');
-    const priority = field('select', t.priority, 'Priority');
+    const select = (options, value, label) => {
+      const el = field('select', '', label);
+      options.forEach((o) => el.add(new Option(o, o)));
+      el.value = value;
+      return el;
+    };
+    const priority = select(['low', 'medium', 'high'], t.priority, 'Priority');
+    const category = select(['study', 'personal', 'work'], t.category, 'Category');
     const due = field('input', t.dueDate || '', 'Due date', 'date');
-    const save = () => change(t, 'PATCH', { title: title.value, priority: priority.value, dueDate: due.value || null });
+    const save = () => change(t, 'PATCH', { title: title.value, priority: priority.value, category: category.value, dueDate: due.value || null });
     title.onkeydown = (e) => { if (e.key === 'Enter') save(); };
-    li.append(title, priority, due, button('Save', save), button('Cancel', () => { editing = null; load(); }));
+    li.append(title, priority, category, due, button('Save', save), button('Cancel', () => { editing = null; load(); }));
     return li;
   }
   const overdue = t.status === 'pending' && t.dueDate && t.dueDate < today();
@@ -104,7 +117,7 @@ function row(t) {
   const text = document.createElement('span');
   text.textContent = t.title;
   const info = document.createElement('small');
-  info.textContent = t.priority + ' priority' + (t.dueDate ? ', due ' + t.dueDate : '') + (overdue ? ' (overdue)' : '');
+  info.textContent = t.category + ', ' + t.priority + ' priority' + (t.dueDate ? ', due ' + t.dueDate : '') + (overdue ? ' (overdue)' : '');
   text.append(info);
   li.append(box, text,
     button('Edit', () => { editing = t.id; load(); }),
@@ -118,18 +131,45 @@ async function load() {
   const word = $('#search').value.trim().toLowerCase();
   const done = all.filter((t) => t.status === 'done').length;
   $('#counts').textContent = `Total ${all.length}, pending ${all.length - done}, done ${done}`;
+  $('#bar').value = all.length ? done / all.length : 0;
   document.querySelectorAll('nav button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.f === filter));
-  const shown = all.filter((t) => (!filter || t.status === filter) && t.title.toLowerCase().includes(word));
+  const shown = all.filter((t) => (!filter || t.status === filter) && (!$('#cat').value || t.category === $('#cat').value) && t.title.toLowerCase().includes(word));
   $('#list').replaceChildren(...shown.map(row));
 }
 
 $('#add').onsubmit = async (e) => {
   e.preventDefault();
-  if (await api('/tasks', 'POST', { title: $('#title').value, priority: $('#priority').value, dueDate: $('#due').value || null })) { $('#title').value = ''; $('#due').value = ''; load(); }
+  if (await api('/tasks', 'POST', { title: $('#title').value, priority: $('#priority').value, category: $('#category').value, dueDate: $('#due').value || null })) { $('#title').value = ''; $('#due').value = ''; load(); }
 };
 document.querySelectorAll('nav button').forEach((b) => (b.onclick = () => { filter = b.dataset.f; load(); }));
 $('#search').oninput = load;
-load();
+$('#cat').onchange = load;
+$('#clear').onclick = async () => { if (await api('/tasks/completed', 'DELETE')) load(); };
+
+function showLogin(out) {
+  if (out) localStorage.removeItem('token');
+  $('#auth').hidden = !out;
+  $('#app').hidden = $('#logout').hidden = out;
+}
+$('#auth').onsubmit = async (e) => {
+  e.preventDefault();
+  const data = await api('/auth/' + (e.submitter.value || 'login'), 'POST', { username: $('#user').value, password: $('#pass').value });
+  if (!data) return;
+  localStorage.setItem('token', data.token);
+  $('#pass').value = '';
+  showLogin(false);
+  load();
+};
+$('#logout').onclick = () => { showLogin(true); $('#list').replaceChildren(); };
+const setTheme = (t) => { document.documentElement.style.colorScheme = t; };
+setTheme(localStorage.getItem('theme') || '');
+$('#theme').onclick = () => {
+  const dark = getComputedStyle(document.body).backgroundColor !== 'rgb(255, 255, 255)';
+  localStorage.setItem('theme', dark ? 'light' : 'dark');
+  setTheme(dark ? 'light' : 'dark');
+};
+showLogin(!localStorage.getItem('token'));
+if (localStorage.getItem('token')) load();
 </script>
 </body>
 </html>

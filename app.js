@@ -1,86 +1,97 @@
 const express = require('express');
 const path = require('path');
-const createStore = require('./store');
+const swaggerUi = require('swagger-ui-express');
+const createAuth = require('./auth');
+const spec = require('./swagger');
 
-const STATUSES = ['pending', 'done'];
-const PRIORITIES = ['low', 'medium', 'high'];
-// null means no due date; otherwise a real date written as YYYY-MM-DD
-const validDate = (d) =>
-  d === null ||
-  (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) &&
-    !isNaN(Date.parse(d)) && new Date(d).toISOString().startsWith(d));
-// Returns an error message, or nothing if priority and dueDate are fine
-const checkExtras = ({ priority, dueDate }) => {
-  if (priority !== undefined && !PRIORITIES.includes(priority)) return 'Priority must be low, medium or high';
-  if (dueDate !== undefined && !validDate(dueDate)) return 'Due date must be YYYY-MM-DD or null';
+const OPTIONS = {
+  status: ['pending', 'done'],
+  priority: ['low', 'medium', 'high'],
+  category: ['study', 'personal', 'work'],
 };
-const validTitle = (t) => typeof t === 'string' && t.trim().length > 0 && t.trim().length <= 200;
+const validDate = (d) =>
+  d === null || (/^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d)) && new Date(d).toISOString().startsWith(d));
+const wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
 
-module.exports = function createApp(file) {
+// Picks the allowed fields from the body, or returns an error message
+function read(body = {}) {
+  const data = {};
+  if (body.title !== undefined) {
+    const t = typeof body.title === 'string' ? body.title.trim() : '';
+    if (!t || t.length > 200) return { error: 'Title must be 1-200 characters' };
+    data.title = t;
+  }
+  for (const [key, allowed] of Object.entries(OPTIONS)) {
+    if (body[key] === undefined) continue;
+    if (!allowed.includes(body[key])) return { error: `${key} must be: ${allowed.join(', ')}` };
+    data[key] = body[key];
+  }
+  if (body.dueDate !== undefined) {
+    if (!validDate(body.dueDate)) return { error: 'Due date must be YYYY-MM-DD or null' };
+    data.dueDate = body.dueDate;
+  }
+  return { data };
+}
+
+module.exports = (db) => {
   const app = express();
-  const store = createStore(file);
+  const { router, requireLogin, newId } = createAuth(db, wrap);
   app.use(express.json());
   app.use(express.static(path.join(__dirname, 'public')));
+  app.use('/docs', swaggerUi.serve, swaggerUi.setup(spec));
+  app.use('/auth', router);
+  app.use('/tasks', requireLogin);
 
-  // Finds the task for every route that has :id
-  const loadTask = (req, res, next) => {
-    req.task = store.find(Number(req.params.id));
+  // Every query includes userId, so users only reach their own tasks
+  const loadTask = wrap(async (req, res, next) => {
+    [req.task] = await db.tasks.find({ id: Number(req.params.id), userId: req.userId });
     if (!req.task) return res.status(404).json({ error: 'Task not found' });
     next();
-  };
-
-  // View all, with optional ?status=done and ?search=word
-  app.get('/tasks', (req, res) => {
-    const { status, search } = req.query;
-    if (status !== undefined && !STATUSES.includes(status))
-      return res.status(400).json({ error: 'Status must be pending or done' });
-    let result = store.all();
-    if (status) result = result.filter((t) => t.status === status);
-    if (search) result = result.filter((t) => t.title.toLowerCase().includes(String(search).toLowerCase()));
-    res.json(result);
   });
+  const show = ({ userId, ...task }) => task;
 
-  app.get('/tasks/:id', loadTask, (req, res) => res.json(req.task));
+  app.get('/tasks', wrap(async (req, res) => {
+    const { status, category, search } = req.query;
+    let list = await db.tasks.find({ userId: req.userId });
+    if (status) list = list.filter((t) => t.status === status);
+    if (category) list = list.filter((t) => t.category === category);
+    if (search) list = list.filter((t) => t.title.toLowerCase().includes(String(search).toLowerCase()));
+    res.json(list.map(show));
+  }));
 
-  app.post('/tasks', (req, res) => {
-    const { title } = req.body || {};
-    if (!validTitle(title))
-      return res.status(400).json({ error: 'Title is required (1-200 characters)' });
-    const error = checkExtras(req.body);
-    if (error) return res.status(400).json({ error });
-    res.status(201).json(store.add(title.trim(), req.body.priority, req.body.dueDate));
-  });
+  app.get('/tasks/:id', loadTask, (req, res) => res.json(show(req.task)));
 
-  app.patch('/tasks/:id', loadTask, (req, res) => {
-    const { title, status } = req.body || {};
-    const changes = {};
-    if (title !== undefined) {
-      if (!validTitle(title)) return res.status(400).json({ error: 'Title must be 1-200 characters' });
-      changes.title = title.trim();
-    }
-    if (status !== undefined) {
-      if (!STATUSES.includes(status)) return res.status(400).json({ error: 'Status must be pending or done' });
-      changes.status = status;
-    }
-    const error = checkExtras(req.body || {});
-    if (error) return res.status(400).json({ error });
-    const { priority, dueDate } = req.body || {};
-    if (priority !== undefined) changes.priority = priority;
-    if (dueDate !== undefined) changes.dueDate = dueDate;
-    if (!Object.keys(changes).length) return res.status(400).json({ error: 'Send something to update' });
-    res.json(store.update(req.task, changes));
-  });
+  app.post('/tasks', wrap(async (req, res) => {
+    const { data, error } = read(req.body);
+    if (error || !data.title) return res.status(400).json({ error: error || 'Title is required' });
+    const task = { id: newId(), title: data.title, status: 'pending', priority: data.priority || 'medium',
+      category: data.category || 'study', dueDate: data.dueDate || null };
+    await db.tasks.add({ ...task, userId: req.userId });
+    res.status(201).json(task);
+  }));
 
-  app.delete('/tasks/:id', loadTask, (req, res) => {
-    store.remove(req.task);
+  app.patch('/tasks/:id', loadTask, wrap(async (req, res) => {
+    const { data, error } = read(req.body);
+    if (error || !Object.keys(data).length) return res.status(400).json({ error: error || 'Send something to update' });
+    await db.tasks.update({ id: req.task.id, userId: req.userId }, data);
+    res.json(show({ ...req.task, ...data }));
+  }));
+
+  // Clear completed
+  app.delete('/tasks/completed', wrap(async (req, res) => {
+    res.json({ deleted: await db.tasks.remove({ userId: req.userId, status: 'done' }) });
+  }));
+
+  app.delete('/tasks/:id', loadTask, wrap(async (req, res) => {
+    await db.tasks.remove({ id: req.task.id, userId: req.userId });
     res.json({ message: 'Task deleted' });
-  });
+  }));
 
   app.use((req, res) => res.status(404).json({ error: 'Route not found' }));
   app.use((err, req, res, next) => {
     const status = err.status || 500;
+    if (status === 500) console.error(err.message);
     res.status(status).json({ error: status === 400 ? 'Invalid JSON' : 'Server error' });
   });
-
   return app;
 };
